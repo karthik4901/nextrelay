@@ -1,0 +1,15 @@
+name: nextrelay
+description: NextRelay — high-performance transport-pluggable event relay. NextPlay is powered by NextRelay.
+version: 0.1.0
+repository: https://github.com/karthik4901/nextrelay
+
+environment:
+  sdk: ^3.5.0
+
+dependencies:
+  meta: ^1.15.0
+  http: ^1.2.2
+
+dev_dependencies:
+  test: ^1.25.0
+  lints: ^5.0.0

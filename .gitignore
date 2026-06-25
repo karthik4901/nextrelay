@@ -1,0 +1,18 @@
+# Binaries
+*.exe
+*.test
+nextrelay-node
+
+# Go
+/vendor/
+
+# Dart
+sdk-dart/.dart_tool/
+sdk-dart/.packages
+sdk-dart/pubspec.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+.DS_Store

@@ -1,0 +1,52 @@
+syntax = "proto3";
+
+package nextrelay.v1;
+
+option go_package = "github.com/karthik4901/nextrelay/core/go/pb";
+
+// Envelope is the wire format for all NextRelay events.
+message Envelope {
+  string id = 1;
+  string type = 2;
+  string channel = 3;
+  uint64 sequence = 4;
+  int64 occurred_at_unix_ms = 5;
+  Cursor cursor = 6;
+  bytes payload = 7;
+}
+
+message Cursor {
+  uint64 match_version = 1;
+  string delivery_id = 2;
+}
+
+// ScoreUpdatedDelta — compact live score update (domain-agnostic field names).
+message ScoreUpdatedDelta {
+  uint32 runs = 1;
+  uint32 wickets = 2;
+  uint32 overs = 3;
+  uint32 balls = 4;
+  uint32 total_overs = 5;
+  uint64 match_version = 6;
+  repeated string current_over_balls = 7;
+}
+
+message FantasyPointsDelta {
+  string league_id = 1;
+  string player_id = 2;
+  int32 points_delta = 3;
+  int32 total_points = 4;
+  int32 rank = 5;
+}
+
+message NotificationPayload {
+  string title = 1;
+  string body = 2;
+  string deep_link = 3;
+  string priority = 4;
+}
+
+message MatchPhaseChanged {
+  string phase = 1;
+  int32 target_runs = 2;
+}
