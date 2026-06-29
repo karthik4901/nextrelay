@@ -19,6 +19,7 @@ type wireEnvelope struct {
 }
 
 type wireCursor struct {
+	Sequence     uint64 `json:"sequence"`
 	MatchVersion uint64 `json:"match_version"`
 	DeliveryID   string `json:"delivery_id"`
 }
@@ -43,6 +44,7 @@ func (c *Codec) Marshal(env core.Envelope) ([]byte, error) {
 		Sequence:   env.Sequence,
 		OccurredAt: env.OccurredAt.UnixMilli(),
 		Cursor: wireCursor{
+			Sequence:     env.Cursor.Sequence,
 			MatchVersion: env.Cursor.MatchVersion,
 			DeliveryID:   env.Cursor.DeliveryID,
 		},
@@ -64,6 +66,7 @@ func (c *Codec) Unmarshal(data []byte) (core.Envelope, error) {
 		Sequence:   w.Sequence,
 		OccurredAt: time.UnixMilli(w.OccurredAt),
 		Cursor: core.Cursor{
+			Sequence:     w.Cursor.Sequence,
 			MatchVersion: w.Cursor.MatchVersion,
 			DeliveryID:   w.Cursor.DeliveryID,
 		},

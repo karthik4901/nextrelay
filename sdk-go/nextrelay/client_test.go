@@ -61,3 +61,31 @@ func TestMemoryPublishSubscribe(t *testing.T) {
 		t.Fatal("timeout")
 	}
 }
+
+func TestReplayAfterSequence(t *testing.T) {
+	broker := memory.NewBroker(8)
+	ctx := context.Background()
+	ch := core.Match("m1")
+
+	for i := 0; i < 3; i++ {
+		if err := broker.Publish(ctx, core.Envelope{Channel: ch.String()}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	events, err := broker.Subscribe(subCtx, ch, &core.Cursor{Sequence: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	select {
+	case env := <-events:
+		if env.Sequence != 3 {
+			t.Fatalf("sequence %d", env.Sequence)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("timeout")
+	}
+}

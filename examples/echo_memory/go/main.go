@@ -38,7 +38,7 @@ func main() {
 		payload, _ := json.Marshal(map[string]any{"runs": 4, "wickets": 0})
 		_ = client.Publish(context.Background(), core.Envelope{
 			ID: "1", Type: core.EventScoreUpdated,
-			Channel: core.Match("demo").String(),
+			Channel:    core.Match("demo").String(),
 			OccurredAt: time.Now().UTC(), Payload: payload,
 		})
 	}()

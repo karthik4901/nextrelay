@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'broker.dart';
+import 'cursor.dart';
 import 'envelope.dart';
 
 /// In-process pub-sub broker for tests and local development.
@@ -25,7 +26,7 @@ class MemoryBroker implements Broker {
       sequence: _seq[ch]!,
       occurredAt: envelope.occurredAt,
       cursor: envelope.cursor,
-      payload: Map<String, dynamic>.from(envelope.payload),
+      payload: List<int>.from(envelope.payload),
     );
     final hist = _history.putIfAbsent(ch, () => []);
     hist.add(env);
@@ -41,6 +42,15 @@ class MemoryBroker implements Broker {
     }
   }
 
+  void _replay(String channel, Cursor? after, StreamController<Envelope> controller) {
+    for (final env in _history[channel] ?? const []) {
+      if (!shouldDeliver(env, after)) continue;
+      if (!controller.isClosed) {
+        controller.add(env);
+      }
+    }
+  }
+
   @override
   Stream<Envelope> subscribe(String channel, {Cursor? after}) {
     if (_closed) {
@@ -48,18 +58,7 @@ class MemoryBroker implements Broker {
     }
     late final StreamController<Envelope> controller;
     controller = StreamController<Envelope>(
-      onListen: () {
-        // Replay when a listener attaches (covers publish-before-listen races).
-        final hist = _history[channel] ?? [];
-        for (final env in hist) {
-          if (after != null && env.sequence <= after.matchVersion) {
-            continue;
-          }
-          if (!controller.isClosed) {
-            controller.add(env);
-          }
-        }
-      },
+      onListen: () => _replay(channel, after, controller),
     );
     _subs.putIfAbsent(channel, () => []).add(controller);
 

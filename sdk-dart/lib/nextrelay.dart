@@ -4,6 +4,7 @@
 library nextrelay;
 
 export 'src/client.dart';
+export 'src/cursor.dart';
 export 'src/envelope.dart';
 export 'src/broker.dart';
 export 'src/codec.dart';

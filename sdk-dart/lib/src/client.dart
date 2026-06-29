@@ -36,6 +36,9 @@ class NextRelay {
   final Codec _codec;
   var _closed = false;
 
+  /// Configured codec for this session (used by transports that marshal on publish).
+  Codec get codec => _codec;
+
   /// Connects using [config]. Does not take ownership of the broker.
   static Future<NextRelay> connect(NextRelayConfig config) async {
     return NextRelay._(config.broker, config.codec);

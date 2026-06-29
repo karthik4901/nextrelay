@@ -1,66 +1,96 @@
 package main
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"log"
 	"net/http"
-	"sync"
+	"os"
+	"os/signal"
+	"syscall"
 
 	memory "github.com/karthik4901/nextrelay/adapters/broker_memory/go"
+	natsbroker "github.com/karthik4901/nextrelay/adapters/broker_nats/go"
 	jsoncodec "github.com/karthik4901/nextrelay/adapters/codec_json/go"
 	"github.com/karthik4901/nextrelay/core/go"
+	"github.com/karthik4901/nextrelay/ports/go"
 )
 
-// nextrelay-node: WebSocket fanout server backed by in-memory broker (dev).
-// Production: replace broker with NATS consumer pool.
+// nextrelay-node: SSE fanout server. Uses in-memory broker locally; NATS when NATS_URL is set.
 
-var (
-	broker = memory.NewBroker(256)
-	codec  = jsoncodec.New()
-	clients sync.Map
-)
+type node struct {
+	broker        ports.Broker
+	codec         ports.Codec
+	publishSecret string
+}
 
 func main() {
-	http.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write([]byte("ok"))
-	})
-	http.HandleFunc("/ws", handleWS)
-	http.HandleFunc("/publish", handlePublish)
-	log.Println("nextrelay-node listening :8090")
-	log.Fatal(http.ListenAndServe(":8090", nil))
+	n, err := newNode()
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer n.broker.Close()
+
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", n.handleHealth)
+	mux.HandleFunc("/sse", n.handleSSE)
+	mux.HandleFunc("/ws", n.handleWSAlias)
+	mux.HandleFunc("/publish", n.handlePublish)
+
+	addr := envOr("LISTEN_ADDR", ":8090")
+	log.Printf("nextrelay-node listening %s (broker=%T)", addr, n.broker)
+	if n.publishSecret == "" {
+		log.Println("warning: NEXTRELAY_PUBLISH_SECRET unset — /publish accepts any caller (dev only)")
+	}
+
+	srv := &http.Server{Addr: addr, Handler: mux}
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, syscall.SIGINT, syscall.SIGTERM)
+	<-sig
+	_ = srv.Shutdown(context.Background())
 }
 
-func handlePublish(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		http.Error(w, "POST only", http.StatusMethodNotAllowed)
-		return
+func newNode() (*node, error) {
+	codec := jsoncodec.New()
+	secret := os.Getenv("NEXTRELAY_PUBLISH_SECRET")
+
+	if url := os.Getenv("NATS_URL"); url != "" {
+		b, err := natsbroker.Connect(natsbroker.Config{URL: url, Codec: codec})
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("using NATS broker at %s", url)
+		return &node{broker: b, codec: codec, publishSecret: secret}, nil
 	}
-	var env core.Envelope
-	body, err := io.ReadAll(r.Body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	env, err = codec.Unmarshal(body)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	if err := broker.Publish(r.Context(), env); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	w.WriteHeader(http.StatusAccepted)
+
+	log.Println("using in-memory broker (single-node dev only)")
+	return &node{broker: memory.NewBroker(256), codec: codec, publishSecret: secret}, nil
 }
 
-func handleWS(w http.ResponseWriter, r *http.Request) {
+func (n *node) handleHealth(w http.ResponseWriter, _ *http.Request) {
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok"))
+}
+
+// handleWSAlias keeps backward compatibility; /sse is the canonical subscribe path.
+func (n *node) handleWSAlias(w http.ResponseWriter, r *http.Request) {
+	log.Println("deprecated: use GET /sse (not /ws) for SSE subscribe")
+	n.handleSSE(w, r)
+}
+
+func (n *node) handleSSE(w http.ResponseWriter, r *http.Request) {
 	channel := r.URL.Query().Get("channel")
 	if channel == "" {
 		http.Error(w, "channel required", http.StatusBadRequest)
 		return
 	}
-	// SSE fallback for browsers without WS upgrade in minimal node
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
@@ -71,8 +101,9 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	after := parseAfterCursor(r)
 	ctx := r.Context()
-	events, err := broker.Subscribe(ctx, core.ChannelID(channel), nil)
+	events, err := n.broker.Subscribe(ctx, core.ChannelID(channel), after)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
@@ -84,7 +115,10 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			if !open {
 				return
 			}
-			data, _ := codec.Marshal(env)
+			data, err := n.codec.Marshal(env)
+			if err != nil {
+				continue
+			}
 			_, _ = w.Write([]byte("data: "))
 			_, _ = w.Write(data)
 			_, _ = w.Write([]byte("\n\n"))
@@ -93,4 +127,66 @@ func handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+}
+
+func (n *node) handlePublish(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "POST only", http.StatusMethodNotAllowed)
+		return
+	}
+	if !n.authorizePublish(r) {
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	env, err := n.codec.Unmarshal(body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := n.broker.Publish(r.Context(), env); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
+}
+
+func (n *node) authorizePublish(r *http.Request) bool {
+	if n.publishSecret == "" {
+		return true
+	}
+	return r.Header.Get("X-NextRelay-Secret") == n.publishSecret
+}
+
+func parseAfterCursor(r *http.Request) *core.Cursor {
+	seq := r.URL.Query().Get("after_sequence")
+	mv := r.URL.Query().Get("after_match_version")
+	if seq == "" && mv == "" {
+		return nil
+	}
+	var c core.Cursor
+	if seq != "" {
+		var v uint64
+		if _, err := fmt.Sscanf(seq, "%d", &v); err == nil {
+			c.Sequence = v
+		}
+	}
+	if mv != "" {
+		var v uint64
+		if _, err := fmt.Sscanf(mv, "%d", &v); err == nil {
+			c.MatchVersion = v
+		}
+	}
+	return &c
+}
+
+func envOr(key, fallback string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return fallback
 }

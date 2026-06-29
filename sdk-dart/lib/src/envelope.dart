@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 /// Event type identifiers for envelope payloads.
 enum EventType {
   scoreUpdated('score.updated'),
@@ -12,17 +14,27 @@ enum EventType {
 
 /// Resumes a subscription after disconnect.
 class Cursor {
-  const Cursor({this.matchVersion = 0, this.deliveryId = ''});
+  const Cursor({
+    this.sequence = 0,
+    this.matchVersion = 0,
+    this.deliveryId = '',
+  });
 
+  /// Last envelope sequence processed on this channel (transport resume).
+  final int sequence;
+
+  /// Last domain version (e.g. cricket match_version).
   final int matchVersion;
   final String deliveryId;
 
   Map<String, dynamic> toJson() => {
+        'sequence': sequence,
         'match_version': matchVersion,
         'delivery_id': deliveryId,
       };
 
   factory Cursor.fromJson(Map<String, dynamic> json) => Cursor(
+        sequence: json['sequence'] as int? ?? 0,
         matchVersion: json['match_version'] as int? ?? 0,
         deliveryId: json['delivery_id'] as String? ?? '',
       );
@@ -44,8 +56,9 @@ class Envelope {
     this.sequence = 0,
     DateTime? occurredAt,
     this.cursor = const Cursor(),
-    this.payload = const {},
-  }) : occurredAt = occurredAt ?? DateTime.now().toUtc();
+    List<int>? payload,
+  })  : occurredAt = occurredAt ?? DateTime.now().toUtc(),
+        payload = payload ?? const [];
 
   final String id;
   final EventType type;
@@ -53,17 +66,27 @@ class Envelope {
   final int sequence;
   final DateTime occurredAt;
   final Cursor cursor;
-  final Map<String, dynamic> payload;
 
-  Map<String, dynamic> toJson() => {
-        'id': id,
-        'type': type.wire,
-        'channel': channel,
-        'sequence': sequence,
-        'occurred_at_unix_ms': occurredAt.millisecondsSinceEpoch,
-        'cursor': cursor.toJson(),
-        'payload': payload,
-      };
+  /// Opaque payload bytes (JSON object on the wire when using [JsonCodec]).
+  final List<int> payload;
+
+  Map<String, dynamic> toJson() {
+    Object? payloadWire;
+    if (payload.isNotEmpty) {
+      payloadWire = jsonDecode(utf8.decode(payload));
+    } else {
+      payloadWire = <String, dynamic>{};
+    }
+    return {
+      'id': id,
+      'type': type.wire,
+      'channel': channel,
+      'sequence': sequence,
+      'occurred_at_unix_ms': occurredAt.millisecondsSinceEpoch,
+      'cursor': cursor.toJson(),
+      'payload': payloadWire,
+    };
+  }
 
   factory Envelope.fromJson(Map<String, dynamic> json) {
     final typeWire = json['type'] as String? ?? '';
@@ -84,7 +107,13 @@ class Envelope {
       cursor: Cursor.fromJson(
         (json['cursor'] as Map<String, dynamic>?) ?? const {},
       ),
-      payload: (json['payload'] as Map<String, dynamic>?) ?? const {},
+      payload: _payloadFromJson(json['payload']),
     );
+  }
+
+  static List<int> _payloadFromJson(dynamic value) {
+    if (value == null) return const [];
+    if (value is String) return utf8.encode(value);
+    return utf8.encode(jsonEncode(value));
   }
 }

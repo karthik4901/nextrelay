@@ -6,28 +6,31 @@ import "time"
 type EventType string
 
 const (
-	EventScoreUpdated       EventType = "score.updated"
-	EventScorecardUpdated   EventType = "scorecard.updated"
-	EventMatchPhaseChanged  EventType = "match.phase.changed"
-	EventFantasyPoints      EventType = "fantasy.points.updated"
-	EventNotification       EventType = "notification"
+	EventScoreUpdated      EventType = "score.updated"
+	EventScorecardUpdated  EventType = "scorecard.updated"
+	EventMatchPhaseChanged EventType = "match.phase.changed"
+	EventFantasyPoints     EventType = "fantasy.points.updated"
+	EventNotification      EventType = "notification"
 )
 
 // Cursor resumes a subscription after disconnect.
 type Cursor struct {
+	// Sequence is the last envelope sequence the client processed on this channel.
+	Sequence uint64
+	// MatchVersion is the last domain version (e.g. cricket match_version).
 	MatchVersion uint64
 	DeliveryID   string
 }
 
 // Envelope is the unit of publish/subscribe on a channel.
 type Envelope struct {
-	ID              string
-	Type            EventType
-	Channel         string
-	Sequence        uint64
-	OccurredAt      time.Time
-	Cursor          Cursor
-	Payload         []byte
+	ID         string
+	Type       EventType
+	Channel    string
+	Sequence   uint64
+	OccurredAt time.Time
+	Cursor     Cursor
+	Payload    []byte
 }
 
 // ChannelID builds canonical channel strings.

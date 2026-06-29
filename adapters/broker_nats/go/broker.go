@@ -2,14 +2,17 @@ package natsbroker
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
+	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/karthik4901/nextrelay/core/go"
 	"github.com/karthik4901/nextrelay/ports/go"
+	"github.com/nats-io/nats.go"
 )
+
+const streamName = "NEXTRELAY"
 
 // Broker publishes to NATS subjects matching channel names.
 type Broker struct {
@@ -32,7 +35,21 @@ func Connect(cfg Config) (*Broker, error) {
 	if err != nil {
 		return nil, err
 	}
-	js, _ := nc.JetStream()
+	js, err := nc.JetStream()
+	if err != nil {
+		return &Broker{nc: nc, codec: cfg.Codec}, nil
+	}
+	_, err = js.AddStream(&nats.StreamConfig{
+		Name:      streamName,
+		Subjects:  []string{"nextrelay.>"},
+		Storage:   nats.MemoryStorage,
+		Retention: nats.LimitsPolicy,
+		MaxAge:    24 * time.Hour,
+	})
+	if err != nil && !errors.Is(err, nats.ErrStreamNameAlreadyInUse) {
+		nc.Close()
+		return nil, fmt.Errorf("jetstream stream: %w", err)
+	}
 	return &Broker{nc: nc, js: js, codec: cfg.Codec}, nil
 }
 
@@ -51,7 +68,9 @@ func (b *Broker) Publish(ctx context.Context, env core.Envelope) error {
 }
 
 // Subscribe implements ports.Broker.
-func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, _ *core.Cursor) (<-chan core.Envelope, error) {
+// When JetStream is available, delivery resumes from after.Sequence via StartSequence.
+// MatchVersion-only resume is not supported on NATS; use HTTP backfill (see docs/CURSORS.md).
+func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, after *core.Cursor) (<-chan core.Envelope, error) {
 	out := make(chan core.Envelope, 64)
 	subject := subjectFor(channel.String())
 	handler := func(msg *nats.Msg) {
@@ -59,12 +78,28 @@ func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, _ *core.
 		if err != nil {
 			return
 		}
+		if !core.ShouldDeliver(env, after) {
+			return
+		}
 		select {
 		case out <- env:
 		case <-ctx.Done():
 		}
 	}
-	sub, err := b.nc.Subscribe(subject, handler)
+
+	var sub *nats.Subscription
+	var err error
+	if b.js != nil {
+		opts := []nats.SubOpt{nats.ManualAck()}
+		if after != nil && after.Sequence > 0 {
+			opts = append(opts, nats.StartSequence(after.Sequence+1))
+		} else {
+			opts = append(opts, nats.DeliverNew())
+		}
+		sub, err = b.js.Subscribe(subject, handler, opts...)
+	} else {
+		sub, err = b.nc.Subscribe(subject, handler)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -92,20 +127,6 @@ func (b *Broker) Close() error {
 
 func subjectFor(channel string) string {
 	return fmt.Sprintf("nextrelay.%s", channel)
-}
-
-// wireEnvelope for sequence assignment on memory bridge tests.
-type wireMeta struct {
-	Sequence uint64 `json:"sequence"`
-}
-
-func assignSequence(data []byte, seq uint64) []byte {
-	var m map[string]json.RawMessage
-	if json.Unmarshal(data, &m) != nil {
-		return data
-	}
-	// noop helper for future
-	return data
 }
 
 var _ ports.Broker = (*Broker)(nil)

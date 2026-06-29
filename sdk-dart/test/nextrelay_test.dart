@@ -18,7 +18,7 @@ void main() {
       id: '1',
       type: EventType.scoreUpdated,
       channel: ChannelId.match('m1'),
-      payload: {'runs': 10},
+      payload: encodeJsonPayload({'runs': 10}),
     ));
 
     final first = await events.first;
@@ -26,5 +26,38 @@ void main() {
     expect(first.sequence, 1);
     await relay.close();
     await broker.close();
+  });
+
+  test('replay after sequence', () async {
+    final broker = MemoryBroker(bufferSize: 8);
+    final ch = ChannelId.match('m1');
+
+    for (var i = 0; i < 3; i++) {
+      await broker.publish(Envelope(
+        id: 'e$i',
+        type: EventType.scoreUpdated,
+        channel: ch,
+        cursor: Cursor(matchVersion: i + 1),
+      ));
+    }
+
+    final events = broker.subscribe(ch, after: const Cursor(sequence: 2));
+    final env = await events.first;
+    expect(env.sequence, 3);
+  });
+
+  test('shouldDeliver uses sequence not matchVersion', () {
+    final env = Envelope(
+      id: '1',
+      type: EventType.scoreUpdated,
+      channel: 'match:x',
+      sequence: 5,
+      cursor: Cursor(matchVersion: 99),
+      payload: [],
+    );
+    expect(shouldDeliver(env, const Cursor(sequence: 4)), isTrue);
+    expect(shouldDeliver(env, const Cursor(sequence: 5)), isFalse);
+    expect(shouldDeliver(env, const Cursor(matchVersion: 98)), isTrue);
+    expect(shouldDeliver(env, const Cursor(matchVersion: 99)), isFalse);
   });
 }

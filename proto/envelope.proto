@@ -16,6 +16,7 @@ message Envelope {
 }
 
 message Cursor {
+  uint64 sequence = 3;
   uint64 match_version = 1;
   string delivery_id = 2;
 }

@@ -5,21 +5,24 @@ import 'package:http/http.dart' as http;
 
 import 'broker.dart';
 import 'codec.dart' as nr;
+import 'cursor.dart';
 import 'envelope.dart';
 import 'json_codec.dart';
 
-/// SSE broker that subscribes to nextrelay-node `/ws?channel=`.
+/// SSE broker that subscribes to nextrelay-node `GET /sse?channel=`.
 class SseBroker implements Broker {
   SseBroker({
     required this.relayBaseUrl,
     nr.Codec? codec,
     http.Client? client,
+    this.publishSecret,
   })  : codec = codec ?? JsonCodec(),
         _client = client ?? http.Client();
 
   final String relayBaseUrl;
   final nr.Codec codec;
   final http.Client _client;
+  final String? publishSecret;
   final _controllers = <String, StreamController<Envelope>>{};
   var _closed = false;
 
@@ -27,11 +30,11 @@ class SseBroker implements Broker {
   Future<void> publish(Envelope envelope) async {
     final uri = Uri.parse('$relayBaseUrl/publish');
     final body = codec.marshal(envelope);
-    final resp = await _client.post(
-      uri,
-      headers: {'Content-Type': 'application/json'},
-      body: body,
-    );
+    final headers = <String, String>{'Content-Type': 'application/json'};
+    if (publishSecret != null && publishSecret!.isNotEmpty) {
+      headers['X-NextRelay-Secret'] = publishSecret!;
+    }
+    final resp = await _client.post(uri, headers: headers, body: body);
     if (resp.statusCode >= 300) {
       throw StateError('sse broker publish failed: ${resp.statusCode}');
     }
@@ -44,9 +47,13 @@ class SseBroker implements Broker {
     final controller = StreamController<Envelope>();
     _controllers[channel] = controller;
 
-    final uri = Uri.parse('$relayBaseUrl/ws').replace(
-      queryParameters: {'channel': channel},
-    );
+    final params = <String, String>{'channel': channel};
+    if (after != null && after.sequence > 0) {
+      params['after_sequence'] = '${after.sequence}';
+    } else if (after != null && after.matchVersion > 0) {
+      params['after_match_version'] = '${after.matchVersion}';
+    }
+    final uri = Uri.parse('$relayBaseUrl/sse').replace(queryParameters: params);
 
     unawaited(_listen(uri, controller, after));
 
@@ -86,9 +93,7 @@ class SseBroker implements Broker {
             final raw = line.substring(5).trim();
             if (raw.isEmpty) continue;
             final env = codec.unmarshal(utf8.encode(raw));
-            if (after != null && env.sequence <= after.matchVersion) {
-              continue;
-            }
+            if (!shouldDeliver(env, after)) continue;
             if (!controller.isClosed) {
               controller.add(env);
             }
