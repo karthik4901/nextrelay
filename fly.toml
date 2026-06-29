@@ -1,0 +1,30 @@
+# fly.toml — NextRelay relay-node (crix-relay)
+# Deploy from nextrelay/: fly deploy
+
+app = 'crix-relay'
+primary_region = 'iad'
+
+[build]
+  dockerfile = 'relay-node/Dockerfile'
+
+[env]
+  LISTEN_ADDR = ':8080'
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = false
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+  [[http_service.checks]]
+    interval = '15s'
+    timeout = '5s'
+    grace_period = '30s'
+    method = 'GET'
+    path = '/health'
+
+[[vm]]
+  memory = '256mb'
+  cpus = 1

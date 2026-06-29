@@ -38,7 +38,14 @@ func main() {
 	mux.HandleFunc("/ws", n.handleWSAlias)
 	mux.HandleFunc("/publish", n.handlePublish)
 
-	addr := envOr("LISTEN_ADDR", ":8090")
+	addr := envOr("LISTEN_ADDR", "")
+	if addr == "" {
+		if p := os.Getenv("PORT"); p != "" {
+			addr = ":" + p
+		} else {
+			addr = ":8090"
+		}
+	}
 	log.Printf("nextrelay-node listening %s (broker=%T)", addr, n.broker)
 	if n.publishSecret == "" {
 		log.Println("warning: NEXTRELAY_PUBLISH_SECRET unset — /publish accepts any caller (dev only)")
