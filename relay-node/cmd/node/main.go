@@ -23,6 +23,7 @@ type node struct {
 	broker        ports.Broker
 	codec         ports.Codec
 	publishSecret string
+	visibilityURL string
 }
 
 func main() {
@@ -64,6 +65,10 @@ func main() {
 	_ = srv.Shutdown(context.Background())
 }
 
+/*
+Configure visibility identically for both brokers. The health endpoint
+stays independent of the API so the two services can start together.
+*/
 func newNode() (*node, error) {
 	codec := jsoncodec.New()
 	secret := os.Getenv("NEXTRELAY_PUBLISH_SECRET")
@@ -74,11 +79,11 @@ func newNode() (*node, error) {
 			return nil, err
 		}
 		log.Printf("using NATS broker at %s", url)
-		return &node{broker: b, codec: codec, publishSecret: secret}, nil
+		return &node{broker: b, codec: codec, publishSecret: secret, visibilityURL: os.Getenv("NEXTRELAY_VISIBILITY_URL")}, nil
 	}
 
 	log.Println("using in-memory broker (single-node dev only)")
-	return &node{broker: memory.NewBroker(256), codec: codec, publishSecret: secret}, nil
+	return &node{broker: memory.NewBroker(256), codec: codec, publishSecret: secret, visibilityURL: os.Getenv("NEXTRELAY_VISIBILITY_URL")}, nil
 }
 
 func (n *node) handleHealth(w http.ResponseWriter, _ *http.Request) {
@@ -92,14 +97,24 @@ func (n *node) handleWSAlias(w http.ResponseWriter, r *http.Request) {
 	n.handleSSE(w, r)
 }
 
+/*
+Check public visibility before subscribing and again just before every
+write, including events that were already queued when access changed.
+*/
 func (n *node) handleSSE(w http.ResponseWriter, r *http.Request) {
 	channel := r.URL.Query().Get("channel")
-	if channel == "" {
-		http.Error(w, "channel required", http.StatusBadRequest)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !publicChannel(channel) || !n.allowed(r.Context(), visibilityRequest{Channel: channel}) {
+		http.Error(w, "channel unavailable", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Connection", "keep-alive")
 
 	flusher, ok := w.(http.Flusher)
@@ -116,19 +131,28 @@ func (n *node) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	w.WriteHeader(http.StatusOK)
+	flusher.Flush()
 	for {
 		select {
 		case env, open := <-events:
 			if !open {
 				return
 			}
+			check, valid := deliveryCheck(channel, env)
+			if !valid {
+				continue
+			}
 			data, err := n.codec.Marshal(env)
 			if err != nil {
 				continue
 			}
-			_, _ = w.Write([]byte("data: "))
-			_, _ = w.Write(data)
-			_, _ = w.Write([]byte("\n\n"))
+			if !n.allowed(ctx, check) {
+				return
+			}
+			if _, err := fmt.Fprintf(w, "data: %s\n\n", data); err != nil {
+				return
+			}
 			flusher.Flush()
 		case <-ctx.Done():
 			return

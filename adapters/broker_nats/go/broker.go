@@ -67,9 +67,12 @@ func (b *Broker) Publish(ctx context.Context, env core.Envelope) error {
 	return b.nc.Publish(subject, data)
 }
 
-// Subscribe implements ports.Broker.
-// When JetStream is available, delivery resumes from after.Sequence via StartSequence.
-// MatchVersion-only resume is not supported on NATS; use HTTP backfill (see docs/CURSORS.md).
+/*
+Subscribe uses the broker sequence for both StartSequence and the envelope
+sent to clients. Direct fantasy publishers omit a sequence, while a score
+publisher may have supplied a domain version instead. Match-version-only
+recovery still requires HTTP backfill.
+*/
 func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, after *core.Cursor) (<-chan core.Envelope, error) {
 	out := make(chan core.Envelope, 64)
 	subject := subjectFor(channel.String())
@@ -77,6 +80,13 @@ func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, after *c
 		env, err := b.codec.Unmarshal(msg.Data)
 		if err != nil {
 			return
+		}
+		if b.js != nil {
+			meta, err := msg.Metadata()
+			if err != nil {
+				return
+			}
+			env.Sequence = meta.Sequence.Stream
 		}
 		if !core.ShouldDeliver(env, after) {
 			return
@@ -90,7 +100,7 @@ func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, after *c
 	var sub *nats.Subscription
 	var err error
 	if b.js != nil {
-		opts := []nats.SubOpt{nats.ManualAck()}
+		var opts []nats.SubOpt
 		if after != nil && after.Sequence > 0 {
 			opts = append(opts, nats.StartSequence(after.Sequence+1))
 		} else {
@@ -103,13 +113,17 @@ func (b *Broker) Subscribe(ctx context.Context, channel core.ChannelID, after *c
 	if err != nil {
 		return nil, err
 	}
+	/*
+		The last callback can still be delivering a queued event at
+		revocation. Only close the channel once callbacks have stopped.
+	*/
+	sub.SetClosedHandler(func(string) { close(out) })
 	b.mu.Lock()
 	b.subs = append(b.subs, sub)
 	b.mu.Unlock()
 	go func() {
 		<-ctx.Done()
 		_ = sub.Unsubscribe()
-		close(out)
 	}()
 	return out, nil
 }
