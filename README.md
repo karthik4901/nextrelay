@@ -47,10 +47,14 @@ Dev fanout server on `:8090`:
 Set `NATS_URL` for multi-replica fanout via JetStream. Without it, the node uses an in-memory broker (single process only).
 
 ```bash
-NEXTRELAY_PUBLISH_SECRET=your-secret go run ./relay-node/cmd/node
+NEXTRELAY_VISIBILITY_URL=http://localhost:8085/internal/realtime/visibility go run ./relay-node/cmd/node
 ```
 
-Publishers must send header `X-NextRelay-Secret: your-secret`.
+Before starting the node, set the same private `NEXTRELAY_PUBLISH_SECRET` on the API and relay. Keep this server credential out of browser builds. Use a trusted internal connection to the policy service and TLS across network boundaries.
+
+The public HTTP listener accepts canonical match and fantasy league channels only. Both subscription routes check current guest access through the configured API before opening a stream and again before sending each event. Only HTTP 204 permits delivery. A missing secret, absent URL, timeout, redirect or denial withholds the stream. Client authentication for private match reads stays with CricX.
+
+A score event must identify its source match. A fantasy event must identify the original match and league. Unverifiable historical events are skipped. JetStream sequence cursors use the broker sequence, including for events published without a sequence. Reconnect from a fresh HTTP snapshot if an older cursor used domain numbering.
 
 ## Layout
 
